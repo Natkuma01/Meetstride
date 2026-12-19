@@ -1,0 +1,20 @@
+/* Bare-bones layout for the placeholder pages. The real styles come from the Figma design. */
+.app { max-width: 46rem; margin: 0 auto; padding: 2rem 1.5rem; }
+section { margin-top: 2rem; }
+label { display: block; margin-bottom: 0.75rem; }
+label.check { display: inline-flex; gap: 0.35rem; margin-right: 1rem; }
+input:not([type='checkbox']), select, textarea { display: block; width: 100%; padding: 0.4rem; font: inherit; }
+button { padding: 0.4rem 1rem; font: inherit; }
+fieldset { margin: 0 0 1rem; }
+small, .muted { display: block; color: #555; font-size: 0.85rem; }
+.error { display: block; color: #b00020; }
+.badge { border: 1px solid currentColor; padding: 0 0.4rem; font-size: 0.8rem; }
+li { margin-bottom: 0.75rem; }
+/* Pending listings use a lighter look but stay readable, with a text label too. */
+li.pending { color: #555; }
+dialog { max-width: 36rem; }
+dt { font-weight: bold; }
+dd { margin: 0 0 0.75rem; }
+footer { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 3rem; font-size: 0.8rem; }
+/* The spam trap: off-screen, not display:none (some bots skip hidden inputs). */
+.trap { position: absolute; left: -9999px; width: 1px; height: 1px; }
