@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 from io import StringIO
 from unittest import mock
 
@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.cache import cache
 from django.core.management import call_command
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -79,7 +79,7 @@ class ModelTests(TestCase):
     def test_new_event_defaults(self):
         event = make_event()
         self.assertEqual(event.status, Event.Status.PENDING)
-        self.assertRegex(event.ref_number, r"^SW-[0-9A-F]{8}$")
+        self.assertRegex(event.ref_number, r"^MS-[0-9A-F]{8}$")
         self.assertIsNotNone(event.manage_key)
         self.assertIsNone(event.reminder_sent_at)
 
@@ -165,7 +165,7 @@ class ApiTests(TestCase):
         self.assertEqual(response.status_code, 201, response.content)
         body = response.json()
         self.assertEqual(body["status"], "pending")
-        self.assertRegex(body["ref_number"], r"^SW-[0-9A-F]{8}$")
+        self.assertRegex(body["ref_number"], r"^MS-[0-9A-F]{8}$")
         event = Event.objects.get(ref_number=body["ref_number"])
         self.assertEqual(event.status, Event.Status.PENDING)
         self.assertEqual(event.categories.count(), 1)
@@ -195,7 +195,7 @@ class ApiTests(TestCase):
         missing = set(response.json())
         self.assertEqual(
             missing,
-            {"title", "submitter_email", "start_at", "event_link", "attendance_mode", "categories"},
+            {"title", "submitter_email", "date", "start_time", "event_link", "attendance_mode", "categories"},
         )
         self.assertEqual(Event.objects.count(), 0)
 
@@ -256,9 +256,18 @@ class ApiTests(TestCase):
         receipt = next(m for m in mail.outbox if m.to == ["pat@example.com"])
         admin_note = next(m for m in mail.outbox if m.to == ["inbox@streetwise.test"])
         self.assertIn(event.ref_number, receipt.body)
-        self.assertIn(f"https://streetwise.test/events/manage#{event.manage_key}", receipt.body)
+        # v1.0: no private link. The receipt points to the project inbox.
+        self.assertNotIn(str(event.manage_key), receipt.body)
+        self.assertIn("inbox@streetwise.test", receipt.body)
         self.assertIn(event.ref_number, admin_note.body)
         self.assertNotIn(str(event.manage_key), admin_note.body)
+
+    @override_settings(MANAGE_LINK_ENABLED=True)
+    def test_receipt_has_the_private_link_when_it_is_turned_on(self):
+        self.client.post(self.events_url, valid_payload(), content_type="application/json")
+        event = Event.objects.get()
+        receipt = next(m for m in mail.outbox if m.to == ["pat@example.com"])
+        self.assertIn(f"https://streetwise.test/events/manage#{event.manage_key}", receipt.body)
 
     def test_event_still_saves_when_email_fails(self):
         with mock.patch("events.emails.send_mail", side_effect=OSError("smtp is down")):
@@ -292,7 +301,7 @@ class SpamProtectionTests(TestCase):
     def test_filled_honeypot_looks_like_success_but_saves_nothing(self):
         response = self.post(fax_number="555-0100")
         self.assertEqual(response.status_code, 201)
-        self.assertRegex(response.json()["ref_number"], r"^SW-[0-9A-F]{8}$")
+        self.assertRegex(response.json()["ref_number"], r"^MS-[0-9A-F]{8}$")
         self.assertEqual(Event.objects.count(), 0)
         self.assertEqual(len(mail.outbox), 0)
 
@@ -342,7 +351,7 @@ class SpamProtectionTests(TestCase):
         self.assertEqual((first.status_code, again.status_code, other.status_code), (201, 429, 201))
 
 
-@override_settings(**API_SETTINGS)
+@override_settings(**API_SETTINGS, MANAGE_LINK_ENABLED=True)
 class ManageLinkTests(TestCase):
     url = reverse("manage-event")
     cancel_url = reverse("manage-cancel")
@@ -743,6 +752,7 @@ class AdminTests(TestCase):
             "start_at_1": event.start_at.strftime("%H:%M:%S"),
             "event_link": event.event_link,
             "attendance_mode": event.attendance_mode,
+            "price": "0",
             "description": "",
             "categories": [c.pk for c in event.categories.all()],
             "status": "approved",
@@ -772,3 +782,109 @@ class AdminTests(TestCase):
         response = self.client.get(self.changelist)
         self.assertEqual(response.status_code, 302)
         self.assertIn("/admin/login/", response["Location"])
+
+
+@override_settings(**API_SETTINGS, MANAGE_LINK_ENABLED=True)
+class CaliforniaTimeTests(TestCase):
+    """A visitor in California sends their local time. The database keeps UTC.
+
+    California is UTC-8 in winter (PST) and UTC-7 in summer (PDT). The dates
+    are far in the future because a new event cannot start in the past.
+    """
+
+    events_url = reverse("event-list-create")
+
+    def setUp(self):
+        cache.clear()
+
+    def submit(self, **overrides):
+        response = self.client.post(
+            self.events_url, valid_payload(**overrides), content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        return response.json()
+
+    def stored_utc(self, column="start_at"):
+        """Read the column with raw SQL, so Django does no conversion for us."""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT {column} AT TIME ZONE 'UTC' FROM {Event._meta.db_table}"
+            )
+            return cursor.fetchone()[0]
+
+    def test_database_columns_keep_the_timezone(self):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_name = %s AND column_name IN ('start_at', 'end_at')",
+                [Event._meta.db_table],
+            )
+            types = dict(cursor.fetchall())
+        self.assertEqual(
+            types,
+            {
+                "start_at": "timestamp with time zone",
+                "end_at": "timestamp with time zone",
+            },
+        )
+
+    def test_winter_time_is_stored_as_utc(self):
+        # 6:00 PM to 8:00 PM PST on Dec 1 is 2:00 AM to 4:00 AM UTC on Dec 2.
+        body = self.submit(
+            start_at="2099-12-01T18:00:00-08:00", end_at="2099-12-01T20:00:00-08:00"
+        )
+        self.assertEqual(self.stored_utc("start_at"), datetime(2099, 12, 2, 2, 0))
+        self.assertEqual(self.stored_utc("end_at"), datetime(2099, 12, 2, 4, 0))
+        self.assertEqual(body["start_at"], "2099-12-02T02:00:00Z")
+        self.assertEqual(body["end_at"], "2099-12-02T04:00:00Z")
+
+    def test_summer_time_is_stored_as_utc(self):
+        # 6:00 PM PDT on July 1 is 1:00 AM UTC on July 2.
+        body = self.submit(start_at="2099-07-01T18:00:00-07:00")
+        self.assertEqual(self.stored_utc(), datetime(2099, 7, 2, 1, 0))
+        self.assertEqual(body["start_at"], "2099-07-02T01:00:00Z")
+
+    def test_value_already_in_utc_is_not_shifted_again(self):
+        # This is the format the React form sends.
+        self.submit(start_at="2099-12-02T02:00:00.000Z")
+        self.assertEqual(self.stored_utc(), datetime(2099, 12, 2, 2, 0))
+
+    def test_value_without_an_offset_is_read_as_utc(self):
+        # The server cannot tell this came from California, even though
+        # DJANGO_TIME_ZONE may be set to somewhere else. Clients must convert.
+        self.submit(start_at="2099-12-01T18:00:00")
+        self.assertEqual(self.stored_utc(), datetime(2099, 12, 1, 18, 0))
+
+    @override_settings(TIME_ZONE="America/New_York")
+    def test_server_timezone_setting_does_not_change_what_is_stored(self):
+        self.submit(start_at="2099-12-01T18:00:00-08:00")
+        self.assertEqual(self.stored_utc(), datetime(2099, 12, 2, 2, 0))
+        listed = self.client.get(self.events_url).json()[0]
+        self.assertEqual(listed["start_at"], "2099-12-02T02:00:00Z")
+
+    def test_editing_with_california_time_stores_utc(self):
+        self.submit(start_at="2099-12-01T18:00:00-08:00")
+        event = Event.objects.get()
+        response = self.client.patch(
+            reverse("manage-event"),
+            {"start_at": "2099-07-01T09:30:00-07:00"},
+            content_type="application/json",
+            headers={"X-Manage-Key": str(event.manage_key)},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.stored_utc(), datetime(2099, 7, 1, 16, 30))
+        self.assertEqual(response.json()["start_at"], "2099-07-01T16:30:00Z")
+
+    def test_california_month_range_includes_a_late_night_event(self):
+        # 11:00 PM on Nov 30 in California is already December in UTC.
+        make_event(start_at=datetime(2099, 12, 1, 7, 0, tzinfo=dt_timezone.utc))
+        november = {
+            "start": "2099-11-01T00:00:00-07:00",
+            "end": "2099-11-30T23:59:59-08:00",
+        }
+        december = {
+            "start": "2099-12-01T00:00:00-08:00",
+            "end": "2099-12-31T23:59:59-08:00",
+        }
+        self.assertEqual(len(self.client.get(self.events_url, november).json()), 1)
+        self.assertEqual(self.client.get(self.events_url, december).json(), [])

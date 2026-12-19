@@ -1,188 +1,183 @@
-# Streetwise API (v1.0)
+# Meetstride API (v1.0)
 
 Base path: `/api/`. Everything is JSON. There is no login and no CSRF token. In local development the Vite dev server forwards `/api` to Django, so call `/api/events/` from React with no host.
 
+**The full contract is [`docs/openapi.yaml`](openapi.yaml).** It is built from the code, and a test fails if it falls out of date. While Django runs, browse it and try every call at http://127.0.0.1:8000/api/docs/. TypeScript types generated from it live in `frontend/src/api/`. For which screen calls what, see [frontend-integration.md](frontend-integration.md).
+
+This page explains the rules the spec can't show.
+
+## Endpoints at a glance
+
+| Call | Used by | What it does |
+| --- | --- | --- |
+| `GET /api/categories/` | Form, calendar filter | The 8 categories. Load them; don't hard-code ids. |
+| `GET /api/events/upcoming/?limit=5` | Landing page | Short entries for the next few **approved** events. Safe to show before the rules. |
+| `GET /api/events/` | Calendar list | Pending and approved events, with filters (below). |
+| `GET /api/events/days/?month=2026-12` | Calendar month picker | Which days have events, for the dots. |
+| `GET /api/events/{id}/` | Event details | One event. `404` means show the unavailable-event state. |
+| `POST /api/events/validate/` | Review step | Checks the form and returns the event as it will be saved. Saves nothing. |
+| `POST /api/events/` | Submit event | Saves the event as Pending and sends the emails. |
+| `GET /api/health/` | Testing | `{"status": "ok"}` |
+
+`/api/manage/` and `/api/manage/cancel/` (the private edit link) are **off in v1.0** and answer `404`. See the end of this page.
+
 ## Times
 
-All times are UTC. Send and expect ISO 8601 with a `Z`, like `2026-12-01T18:00:00Z`. Convert to the viewer's local time in React. A time sent with no offset is read as UTC.
+People enter times in **New York time** (the form says "Start time (New York)"). The server converts to UTC for the database.
 
-## `GET /api/events/`
+**Send** the form's values as they are:
 
-Returns Pending and Approved events, soonest first. Rejected and cancelled events never appear.
-
-Optional filters, both on the event start time:
-
-| Parameter | Meaning |
-| --- | --- |
-| `start` | On or after this date or datetime. |
-| `end` | On or before this date or datetime. A plain date includes that whole day. |
-
-A plain date like `2026-12-01` is read as UTC. Pass full datetimes if you need a month boundary in the viewer's timezone.
-
-```json
-[
-  {
-    "id": 1,
-    "title": "Intro to threat modeling",
-    "start_at": "2026-12-01T18:00:00Z",
-    "end_at": null,
-    "event_link": "https://example.com/threat-modeling",
-    "attendance_mode": "virtual",
-    "description": "",
-    "categories": [{ "id": 1, "name": "Cybersecurity" }],
-    "submitter_name": "Anonymous",
-    "status": "pending"
-  }
-]
-```
-
-- `status` is `pending` or `approved`. Show pending events in the faded style.
-- `submitter_name` is `"Anonymous"` when the submitter left it blank.
-- The submitter's email, the reference number and the private edit key are never returned here.
-
-## `GET /api/categories/`
-
-```json
-[{ "id": 5, "name": "Business" }, { "id": 1, "name": "Cybersecurity" }]
-```
-
-Use these ids in the add event form. The list can change in Django admin, so load it instead of hard-coding it.
-
-## `POST /api/events/`
-
-| Field | Required | Notes |
+| Field | Format | Example |
 | --- | --- | --- |
-| `title` | yes | Up to 200 characters. |
-| `submitter_email` | yes | Never shown publicly. Used for the receipt and approval emails. |
-| `start_at` | yes | Must be in the future. |
-| `event_link` | yes | Must start with `http://` or `https://`. Up to 500 characters. |
-| `attendance_mode` | yes | `in_person` or `virtual`. |
-| `categories` | yes | A list of category ids. At least one. |
-| `submitter_name` | no | Shown as "Anonymous" when blank. |
-| `end_at` | no | Must be after `start_at`. |
-| `description` | no | |
+| `date` | `YYYY-MM-DD` | `"2026-12-12"` |
+| `start_time` | `HH:MM` 24-hour, or `h:MM AM/PM` | `"15:00"` or `"3:00 PM"` |
+| `end_time` | same, optional, same day | `"17:00"`, or `null` |
 
-Any `status` sent in the body is ignored. New events are always Pending.
+`<input type="date">` and `<input type="time">` already produce these formats.
 
-```json
-{
-  "title": "Resume workshop",
-  "submitter_email": "pat@example.com",
-  "start_at": "2026-12-03T23:00:00Z",
-  "event_link": "https://example.com/resume",
-  "attendance_mode": "in_person",
-  "categories": [3]
-}
-```
+**Read** whichever suits the screen. Every event has both:
 
-### Spam protection (add this to the form)
+- `date`, `start_time`, `end_time` in New York time (`"2026-12-12"`, `"15:00"`, `"17:00"` or `null`) plus `"timezone": "America/New_York"`. Use these for the calendar, the review screen and labels like "3:00 PM ET".
+- `start_at`, `end_at` in UTC (`"2026-12-12T20:00:00Z"`). Use these if you want to show the viewer's own local time.
 
-The form needs a hidden trap field called `fax_number`. Real people never see it, so it stays empty. Bots fill in every box they find.
+Rules: the start must be in the future, and the end time must be after the start time on the same day.
 
-- Add an input named `fax_number` to the form and hide it. Use CSS (`position: absolute; left: -9999px`) plus `tabIndex={-1}` and `autoComplete="off"`. Do not use `type="hidden"` or `display: none`, because some bots skip those.
-- Send it with the rest of the body. Leave it as an empty string `""`.
-- If it has any value, the API replies `201` as if it worked, but saves nothing and sends no email. The fake reply has only `status` and `ref_number`, so do not rely on the other fields in the success response.
+Scripts can send `start_at` / `end_at` (ISO 8601 with an offset) instead of `date` / `start_time` / `end_time`. Sending both styles at once is a `400`.
 
-There is also a rate limit: **10 submits per hour for each visitor address** (`EVENT_SUBMIT_RATE` in `.env`). The 11th gets `429` with a `Retry-After` header (seconds). Show something kind, like "Too many submissions. Please try again later." Reading the calendar is never limited.
+## Price
 
-Success is `201` with the saved event plus its `ref_number`, like `SW-A3F19C2B`. Show it on the confirmation screen so the person can quote it in an email.
+`price` is US dollars. `0` means free, and that's the default.
+
+- **Send** nothing, `null` or `0` for a free event. Send `6`, `"6"` or `"6.00"` for a paid one. Up to `9999.99`, 2 decimals at most.
+- **Read** `price` as a number (`0`, `6.0`) and `price_label` as ready-to-show text: `"Free"`, `"$6.00"` or `"$1,250.50"`. Just display `price_label`.
+
+The placeholder form has a "Free" checkbox, ticked by default. Unticking shows a dollar box.
+
+## The event object
 
 ```json
 {
   "id": 7,
-  "title": "Resume workshop",
-  "start_at": "2026-12-03T23:00:00Z",
-  "end_at": null,
-  "event_link": "https://example.com/resume",
-  "attendance_mode": "in_person",
-  "description": "",
-  "categories": [{ "id": 3, "name": "Human Resources" }],
-  "submitter_name": "Anonymous",
+  "title": "Portfolio Feedback Exchange",
   "status": "pending",
-  "ref_number": "SW-A3F19C2B"
+  "start_at": "2026-12-12T20:00:00Z",
+  "end_at": null,
+  "date": "2026-12-12",
+  "start_time": "15:00",
+  "end_time": null,
+  "timezone": "America/New_York",
+  "attendance_mode": "in_person",
+  "price": 0,
+  "price_label": "Free",
+  "event_link": "https://example.org/portfolio",
+  "description": "Bring one portfolio project.",
+  "categories": [{ "id": 5, "name": "Business" }],
+  "submitter_name": "Anonymous"
 }
 ```
+
+- `status` is `pending` or `approved`. Show pending events with a lighter look **and** a "Pending review" text label, so the meaning doesn't rely on color.
+- `attendance_mode` is `in_person` or `virtual`.
+- `event_link` is the "Where to find the event?" link (the organizer's page).
+- `submitter_name` is optional and the v1.0 form doesn't ask for it, so it's usually `"Anonymous"`.
+- The submitter's email, the reference number and the private key are never in public responses.
+
+## `GET /api/events/` filters
+
+All optional, and they combine.
+
+| Parameter | Meaning |
+| --- | --- |
+| `when` | `upcoming` (not ended yet, soonest first) or `past` (already ended, most recent first). |
+| `month` | A New York month, like `2026-12`. |
+| `date` | One New York day, like `2026-12-12`. This is what "View event date" uses. |
+| `category` | Category ids, comma separated: `3` or `1,3`. Matches events in any of them. |
+| `attendance_mode` | `in_person` or `virtual`. |
+| `limit` | 1 to 100. |
+| `start`, `end` | Older UTC range filters on the start time. Prefer `month` or `date`. |
+
+A bad value is a `400` naming the parameter, like `{"month": ["Use a month like 2026-12."]}`.
+
+## `GET /api/events/days/?month=2026-12`
+
+Takes `month` (required), plus `category` and `attendance_mode`.
+
+```json
+{
+  "month": "2026-12",
+  "timezone": "America/New_York",
+  "days": [{ "date": "2026-12-12", "count": 2 }, { "date": "2026-12-31", "count": 1 }]
+}
+```
+
+## `POST /api/events/validate/` (Review step)
+
+Send exactly what you'd send to submit. It runs every check submit runs, but saves nothing and sends no email. It isn't rate limited.
+
+- `200` returns `{"valid": true, "event": {...}}`. `event` holds the values as they'll be saved: title, New York date and times, UTC instants, attendance mode, `price` and `price_label`, link, description, email, and categories **with names**. Fill the review screen from it.
+- `400` has the same field errors submit would give.
+
+## `POST /api/events/` (Submit event)
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `title` | yes | Up to 200 characters. |
+| `categories` | yes | A list of category ids. At least one. |
+| `attendance_mode` | yes | `in_person` or `virtual`. |
+| `date` | yes | New York date. |
+| `start_time` | yes | New York time. |
+| `end_time` | no | Must be after `start_time`. |
+| `event_link` | yes | "Where to find the event?" Must start with `http://` or `https://`. Up to 500 characters. |
+| `submitter_email` | yes | Never shown publicly. Used for the receipt and approval emails. |
+| `price` | no | See Price. Free when left out. |
+| `description` | no | |
+| `submitter_name` | no | Not on the v1.0 form. |
+| `fax_number` | yes, as `""` | The spam trap. See below. |
+
+Any `status` sent in the body is ignored. New events are always Pending.
+
+Success is `201` with the saved event plus `ref_number`, like `MS-A3F19C2B`. Show it on the confirmation screen so the person can quote it in an email. The number is random on purpose, so nobody can guess other events' numbers. Events saved before v1.0 keep their older `SW-` numbers.
+
+The submit `201` means the event **was saved**. Emails are sent after saving, and a failed email never turns a save into an error. So don't promise on screen that an email arrived.
+
+### Errors
 
 Bad input is `400`. The body maps each field to a list of messages. Show each message next to its field.
 
 ```json
 {
-  "start_at": ["The event start must be in the future."],
+  "start_time": ["The event start must be in the future."],
   "categories": ["Choose at least one category."]
 }
 ```
 
-A missing required field returns `"This field is required."` for that field.
+A missing required field says `"This field is required."`, and an empty form lists every missing field at once (including `date` and `start_time`). Every other error is `{"detail": "..."}`.
 
-## Edit or cancel with the private link
-
-Every submitter gets a private link in their receipt email:
-
-```
-https://your-site/events/manage#<manage-key>
-```
-
-The key sits after the `#` on purpose. Browsers never send that part to a server, so it stays out of server logs. The React page at `/events/manage` should:
-
-1. Read the key from `window.location.hash` (drop the leading `#`).
-2. Send it in an `X-Manage-Key` header on every call below. **Never put the key in the URL path or query string.** The API ignores it there.
-3. Remove it from the address bar after reading it if you like: `history.replaceState(null, "", "/events/manage")`. Keep it in memory (or `sessionStorage`) for the page.
-
-There are no accounts. Whoever has the key can change that one event, so tell people not to forward the email.
-
-| Call | What it does |
+| Status | Show |
 | --- | --- |
-| `GET /api/manage/` | Returns the event, with `ref_number` and `submitter_email` too. Use it to fill the edit form. |
-| `PATCH /api/manage/` | Edits the event. Send only the fields that changed. |
-| `POST /api/manage/cancel/` | Cancels the event. It disappears from the calendar. No body needed. |
+| `400` | Each message under its field. Keep what they typed. |
+| `404` | The unavailable-event state (event details), or "This page is not available." |
+| `429` | "Too many submissions. Please try again later." The `Retry-After` header says how many seconds. |
+| `0` / network error | "We could not reach the server." with a retry button. Keep what they typed. |
 
-Fields that can be edited: `title`, `submitter_name`, `start_at`, `end_at` (send `null` to clear it), `event_link`, `attendance_mode`, `description`, `categories`. The email, reference number and status cannot be changed. If you send them, they are ignored. The same rules as a new submit apply to every field you send.
+### Spam protection (add this to the form)
 
-```bash
-curl -X PATCH https://your-site/api/manage/ \
-  -H "X-Manage-Key: 3f1c2e9a-7b1d-4c58-9b0a-2f6a5d8e1c34" \
-  -H "Content-Type: application/json" \
-  -d '{"title": "Resume workshop (new room)"}'
-```
+The form needs a hidden trap field called `fax_number`. Real people never see it, so it stays empty. Bots fill in every box they find.
 
-The response is the full event, like this:
+- Add an input named `fax_number` and hide it with CSS (`position: absolute; left: -9999px`) plus `tabIndex={-1}`, `autoComplete="off"` and `aria-hidden="true"`. Don't use `type="hidden"` or `display: none`, because some bots skip those.
+- Send it with the rest of the body as `""`.
+- If it has any value, the API replies `201` as if it worked, but saves nothing and sends no email. The fake reply has only `status` and `ref_number`.
 
-```json
-{
-  "id": 7,
-  "ref_number": "SW-A3F19C2B",
-  "title": "Resume workshop (new room)",
-  "submitter_email": "pat@example.com",
-  "submitter_name": "",
-  "start_at": "2026-12-03T23:00:00Z",
-  "end_at": null,
-  "event_link": "https://example.com/resume",
-  "attendance_mode": "in_person",
-  "description": "",
-  "categories": [{ "id": 3, "name": "Human Resources" }],
-  "status": "pending"
-}
-```
-
-`submitter_name` is the real saved value here, so it is `""` when blank. Do not show "Anonymous" in the edit form.
-
-**An edit sends an approved event back to Pending.** The admin gets an email to review it again. Tell the person this before they save, for example: "Saving changes sends your event back for review." An edit that changes nothing does not do this. Editing a Pending event keeps it Pending.
-
-| Status | Meaning |
-| --- | --- |
-| `200` | Done. |
-| `400` | Bad input. Same format as the submit errors. |
-| `404` | The key is missing or wrong. Show "This link is not valid." |
-| `409` | The event is rejected or cancelled, so it cannot be changed. `detail` says which. A cancelled event can still be opened with `GET`, so show that it is cancelled. Cancelling an already cancelled event is fine and returns `200`. |
-| `410` | The link expired. It works until 3 days after the event ends (`MANAGE_LINK_GRACE_DAYS`). |
-| `429` | Too many tries from this address (60 per hour). |
-
-Errors other than `400` look like `{ "detail": "..." }`.
-
-Responses are marked `Cache-Control: no-store`, since they hold private details.
+There is also a rate limit: **25 submits per hour for each visitor address** (`EVENT_SUBMIT_RATE` in `.env`). Reading the calendar and the validate step are never limited.
 
 ## Emails
 
-On a successful submit the backend sends two emails: a receipt to the submitter, and a heads-up to the project inbox. The receipt includes the reference number and the private edit and cancel link (see above). When the admin approves, the submitter gets a third email. Rejecting sends nothing.
+On submit the backend sends two emails from `meetstride@gmail.com`: a receipt to the submitter (with the reference number) and a heads-up to the project inbox. When the admin approves, the submitter gets a third email. Rejecting sends nothing. Event times in emails are New York time.
 
-If an approved event is edited, the project inbox gets another email so the admin can approve it again. Events that stay Pending for more than 24 hours get one reminder email to the project inbox (`python manage.py send_pending_reminders`, run hourly by cron).
+Events that stay Pending for more than 24 hours get one reminder email to the project inbox (`python manage.py send_pending_reminders`, run hourly by cron).
+
+## Changes and cancellations (v1.0)
+
+In v1.0 submitters can't edit or delete their events. The receipt email asks them to email the project inbox with their reference number, and the admin changes, cancels or deletes the event in Django admin.
+
+The older private edit link (SSP-20) is still in the code but turned off with `MANAGE_LINK_ENABLED=False`. While it's off, `GET/PATCH /api/manage/` and `POST /api/manage/cancel/` answer `404` with a `detail` message, and the receipt email has no link. Set `MANAGE_LINK_ENABLED=True` in `.env` to bring it back. Its contract is in `openapi.yaml` under the "manage (off in v1.0)" tag.

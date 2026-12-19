@@ -1,4 +1,4 @@
-"""Django settings for the Streetwise project.
+"""Django settings for the Meetstride project (repo and package: streetwise).
 
 Every environment-specific value is read from the environment,
 with a safe local default. See .env.example.
@@ -47,6 +47,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "corsheaders",
     "rest_framework",
+    "drf_spectacular",
     # Project apps
     "events",
 ]
@@ -161,14 +162,39 @@ REST_FRAMEWORK = {
     # or every visitor looks like 127.0.0.1 and shares one limit.
     # Never leave it unset in production: unset trusts a header anyone can fake.
     "NUM_PROXIES": int(os.environ.get("NUM_PROXIES", "0")),
+    # Builds the OpenAPI spec at /api/schema/ (browse it at /api/docs/).
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Meetstride API",
+    "DESCRIPTION": (
+        "Public API for the Meetstride v1.0 calendar. No login. "
+        "Times: send New York date and times, read UTC instants or the New York fields. "
+        "Field errors are {field: [messages]}; other errors are {detail: message}. "
+        "See docs/api.md and docs/frontend-integration.md in the repo."
+    ),
+    "VERSION": "1.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,
+    # One schema per request/response shape, so generated types read naturally.
+    "COMPONENT_SPLIT_REQUEST": True,
+    "ENUM_NAME_OVERRIDES": {
+        "EventStatusEnum": "events.models.Event.Status",
+        "AttendanceModeEnum": "events.models.Event.AttendanceMode",
+    },
 }
 
 # --- Spam protection --------------------------------------------------------
 # Two layers: a hidden "honeypot" form field (see events/views.py) and a
 # per-IP rate limit. Rates look like "10/hour". Change them in .env.
 
-EVENT_SUBMIT_RATE = os.environ.get("EVENT_SUBMIT_RATE", "10/hour")
+EVENT_SUBMIT_RATE = os.environ.get("EVENT_SUBMIT_RATE", "25/hour")
 MANAGE_RATE = os.environ.get("MANAGE_RATE", "60/hour")
+
+# The private edit and cancel link (SSP-20). Off in v1.0: submitters email the
+# project inbox with their reference number and the admin makes the change in
+# Django admin. Set to True in .env to turn the link back on.
+MANAGE_LINK_ENABLED = env_bool("MANAGE_LINK_ENABLED", "False")
 
 # How long the edit and cancel link keeps working after the event ends.
 MANAGE_LINK_GRACE_DAYS = int(os.environ.get("MANAGE_LINK_GRACE_DAYS", "3"))
@@ -203,9 +229,11 @@ EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", "True")
 # Short timeout so a slow mail server cannot hang a visitor's submit request.
 EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "10"))
 
-DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", EMAIL_HOST_USER or "streetwise@localhost")
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", EMAIL_HOST_USER or "meetstride@gmail.com")
 # Where the "new event is waiting" heads-up goes.
-ADMIN_NOTIFICATION_EMAIL = os.environ.get("ADMIN_NOTIFICATION_EMAIL", EMAIL_HOST_USER)
+ADMIN_NOTIFICATION_EMAIL = os.environ.get(
+    "ADMIN_NOTIFICATION_EMAIL", EMAIL_HOST_USER or "meetstride@gmail.com"
+)
 
 # Base URL of the React site. Used to build the edit and cancel link in emails.
 FRONTEND_BASE_URL = os.environ.get("FRONTEND_BASE_URL", "http://localhost:5173").rstrip("/")

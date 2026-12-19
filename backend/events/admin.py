@@ -17,6 +17,7 @@ class EventAdmin(admin.ModelAdmin):
         "status",
         "start_at",
         "attendance_mode",
+        "price",
         "submitter_email",
         "ref_number",
         "created_at",

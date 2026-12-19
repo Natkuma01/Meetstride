@@ -35,7 +35,7 @@ The React site and the API share one address. Because the browser sees a single 
 2. **A domain name.** This is not optional. The Django admin only works over HTTPS when `DJANGO_DEBUG=False`, because its login cookies are marked secure. HTTPS needs a domain name. Two ways to get one:
    - Buy one (about $10 to $15 a year).
    - Use a free name from DuckDNS (`something.duckdns.org`). Fine for a class project.
-3. The Gmail app password for `streetwisefall2026cohort@gmail.com`. Ask Nat. Without it the site works but sends no email.
+3. The Gmail app password for `meetstride@gmail.com`. Ask Nat. Without it the site works but sends no email.
 4. Node.js on your own laptop, to build the React site.
 
 Below, `YOUR_DOMAIN` means your real name, like `streetwise.example.com`, and `SERVER_IP` is the static IP you create in step 1.
@@ -115,14 +115,14 @@ Install the Python packages:
 
 ```bash
 sudo -u streetwise python3 -m venv /opt/streetwise/venv
-sudo -u streetwise /opt/streetwise/venv/bin/pip install -r /opt/streetwise/app/requirements.txt
+sudo -u streetwise /opt/streetwise/venv/bin/pip install -r /opt/streetwise/app/backend/requirements.txt
 ```
 
 ## 6. Write the settings file
 
 ```bash
-sudo -u streetwise cp /opt/streetwise/app/deploy/env.production.example /opt/streetwise/app/.env
-sudo -u streetwise nano /opt/streetwise/app/.env
+sudo -u streetwise cp /opt/streetwise/app/deploy/env.production.example /opt/streetwise/app/backend/.env
+sudo -u streetwise nano /opt/streetwise/app/backend/.env
 ```
 
 Fill in every blank and replace every `YOUR_DOMAIN`:
@@ -130,20 +130,20 @@ Fill in every blank and replace every `YOUR_DOMAIN`:
 - `DJANGO_SECRET_KEY`: make one with `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`.
 - `POSTGRES_PASSWORD`: the password from step 4.
 - `EMAIL_HOST_PASSWORD`: the Gmail app password.
-- Check that `NUM_PROXIES=1` is there. This one matters. nginx sits in front of Django. Without it, every visitor looks like the same person, so the spam limit would block everyone after 10 submits. With a wrong setting, a visitor could also fake their address and dodge the limit.
+- Check that `NUM_PROXIES=1` is there. This one matters. nginx sits in front of Django. Without it, every visitor looks like the same person, so the spam limit would block everyone after 25 submits. With a wrong setting, a visitor could also fake their address and dodge the limit.
 
 Lock the file down:
 
 ```bash
-sudo chmod 600 /opt/streetwise/app/.env
+sudo chmod 600 /opt/streetwise/app/backend/.env
 ```
 
 ## 7. Set up the database tables and admin login
 
 ```bash
-sudo -u streetwise /opt/streetwise/venv/bin/python /opt/streetwise/app/manage.py migrate
-sudo -u streetwise /opt/streetwise/venv/bin/python /opt/streetwise/app/manage.py collectstatic --noinput
-sudo -u streetwise /opt/streetwise/venv/bin/python /opt/streetwise/app/manage.py createsuperuser
+sudo -u streetwise /opt/streetwise/venv/bin/python /opt/streetwise/app/backend/manage.py migrate
+sudo -u streetwise /opt/streetwise/venv/bin/python /opt/streetwise/app/backend/manage.py collectstatic --noinput
+sudo -u streetwise /opt/streetwise/venv/bin/python /opt/streetwise/app/backend/manage.py createsuperuser
 ```
 
 `migrate` also adds the eight starting categories.
@@ -224,7 +224,7 @@ Go through this list in a browser and write down anything that fails:
 5. Two emails arrive: the receipt for the submitter, and the heads-up at the project inbox. The receipt link looks like `https://YOUR_DOMAIN/events/manage#...`.
 6. In the admin, approve the event. The submitter gets the approval email.
 7. Refresh a page like `https://YOUR_DOMAIN/events/manage`. It still loads the React site (it does not show a 404).
-8. Run the reminder by hand: `sudo -u streetwise /opt/streetwise/venv/bin/python /opt/streetwise/app/manage.py send_pending_reminders --dry-run`.
+8. Run the reminder by hand: `sudo -u streetwise /opt/streetwise/venv/bin/python /opt/streetwise/app/backend/manage.py send_pending_reminders --dry-run`.
 9. Run the backup by hand: `sudo /opt/streetwise/app/deploy/backup-db.sh`, then `ls /var/backups/streetwise`.
 
 If email does not arrive, look at `sudo journalctl -u streetwise -n 100`. A failed email never stops an event from saving. It is only written to the log.

@@ -88,7 +88,7 @@ export interface paths {
         };
         /**
          * Upcoming events preview for the landing page
-         * @description Short cards only (no link, description or price), so the landing page can show them before the visitor agrees to the rules. Soonest first.
+         * @description Approved events that have not ended, soonest first. Short entries only (no link, description or price), so the landing page can list them before the visitor agrees to the rules.
          */
         get: operations["events_upcoming_list"];
         put?: never;
@@ -370,7 +370,7 @@ export interface components {
             readonly categories: components["schemas"]["Category"][];
         };
         /**
-         * @description The short version for the landing page, shown before the rules.
+         * @description The short version for the landing page list, shown before the rules.
          *
          *     Full details (link, description, price) stay behind the rules.
          */

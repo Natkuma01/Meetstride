@@ -1,8 +1,9 @@
 import secrets
 import uuid
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError
-from django.core.validators import URLValidator
+from django.core.validators import MaxValueValidator, MinValueValidator, URLValidator
 from django.db import models
 
 
@@ -11,9 +12,21 @@ from django.db import models
 validate_web_link = URLValidator(schemes=["http", "https"])
 
 
+# Every event time is entered and shown in New York time in v1.0.
+EVENT_TIMEZONE = "America/New_York"
+
+# Highest ticket price the form accepts. Keeps typos like 6000 out.
+MAX_PRICE = Decimal("9999.99")
+
+
 def generate_reference_number():
-    """Short random code people can quote in an email, like SW-A3F19C2B."""
-    return "SW-" + secrets.token_hex(4).upper()
+    """Short random code people can quote in an email, like MS-A3F19C2B.
+
+    Random rather than counting up (MS-1042) so nobody can guess other
+    events' numbers or how many events exist. Events saved before the
+    rename keep their old SW- numbers.
+    """
+    return "MS-" + secrets.token_hex(4).upper()
 
 
 class Category(models.Model):
@@ -45,7 +58,7 @@ class Event(models.Model):
         editable=False,
         default=generate_reference_number,
     )
-    # Secret. Only ever sent in the receipt email. Powers the edit and cancel
+    # Secret. Only ever sent in the receipt email (when MANAGE_LINK_ENABLED). Powers the edit and cancel
     # link, so it must never appear on the site or in the public API.
     manage_key = models.UUIDField(unique=True, editable=False, default=uuid.uuid4)
 
@@ -63,6 +76,13 @@ class Event(models.Model):
     )
     attendance_mode = models.CharField(max_length=10, choices=AttendanceMode.choices)
     description = models.TextField(blank=True)
+    # 0 means free. The API also returns a ready-made label ("Free" or "$6.00").
+    price = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0")), MaxValueValidator(MAX_PRICE)],
+    )
     categories = models.ManyToManyField(Category, related_name="events")
 
     status = models.CharField(
@@ -82,6 +102,13 @@ class Event(models.Model):
 
     def __str__(self):
         return f"{self.title} ({self.ref_number})"
+
+    @property
+    def price_label(self):
+        """What to show next to the event: "Free" or "$6.00"."""
+        if not self.price:
+            return "Free"
+        return f"${self.price:,.2f}"
 
     def clean(self):
         super().clean()

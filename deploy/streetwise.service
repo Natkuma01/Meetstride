@@ -11,12 +11,12 @@ Wants=postgresql.service
 User=streetwise
 # The group is www-data so nginx is allowed to talk to the socket.
 Group=www-data
-WorkingDirectory=/opt/streetwise/app
+WorkingDirectory=/opt/streetwise/app/backend
 # systemd creates /run/streetwise for the socket and removes it on stop.
 RuntimeDirectory=streetwise
 RuntimeDirectoryMode=0755
 # Two workers fit a 1 GB server next to PostgreSQL. Settings come from
-# /opt/streetwise/app/.env, which Django reads itself.
+# /opt/streetwise/app/backend/.env, which Django reads itself.
 ExecStart=/opt/streetwise/venv/bin/gunicorn streetwise.wsgi:application \
     --workers 2 \
     --bind unix:/run/streetwise/gunicorn.sock \

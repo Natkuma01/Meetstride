@@ -12,8 +12,8 @@ RUN="sudo -u streetwise"
 $RUN git -C "$APP" fetch origin
 $RUN git -C "$APP" checkout "$BRANCH"
 $RUN git -C "$APP" pull --ff-only origin "$BRANCH"
-$RUN "$VENV/bin/pip" install --quiet -r "$APP/requirements.txt"
-$RUN "$VENV/bin/python" "$APP/manage.py" migrate --noinput
-$RUN "$VENV/bin/python" "$APP/manage.py" collectstatic --noinput
+$RUN "$VENV/bin/pip" install --quiet -r "$APP/backend/requirements.txt"
+$RUN "$VENV/bin/python" "$APP/backend/manage.py" migrate --noinput
+$RUN "$VENV/bin/python" "$APP/backend/manage.py" collectstatic --noinput
 sudo systemctl restart streetwise
 echo "Deployed $BRANCH."
